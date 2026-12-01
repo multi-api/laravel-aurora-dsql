@@ -3,6 +3,27 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - Unreleased
+
+### Added
+- `identity_cache` connection setting (default `65536`, unchanged) and an `identityCache(n)` column modifier that
+  overrides it. DSQL accepts an identity CACHE of 1 or >= 65536: with `1` ids are consecutive across connections
+  (with 65536 two connections inserting in turn get 1, 65537, 2, …). Any other value throws an
+  `InvalidArgumentException`. See "Identity columns" in the README.
+- `max_connection_age` connection setting (seconds, default `3300`): a connection that old is replaced before its next
+  statement outside a transaction, ahead of DSQL's 60-minute cut. For queue workers and Laravel Octane (including
+  Bref's Octane handler on Lambda), which keep the connection between jobs or requests. `0` turns it off.
+- More errors count as a lost connection, so Laravel reconnects and retries the statement: SQLSTATE class `08`,
+  `57P01`-`57P03`, `terminating connection due to …`, and `SSL SYSCALL error: EOF detected` after a `FATAL` line,
+  which Laravel's own list misses.
+- Integration tests: CACHE 1 gives consecutive ids from two connections inserting in turn (and 65536 does not), the
+  age-based reconnect through `DB::reconnect()`, a server-ended session retried on a new connection, and an opt-in
+  61-minute test (`DSQL_TEST_CONNECTION_LIMIT=1`) of the real cut. All but the opt-in one pass against Floci 2.5.0
+  and 2.6.0, which emulate DSQL on PostgreSQL and do not enforce the 60-minute cut.
+
+### Fixed
+- The schema grammar's documentation said DSQL requires an identity CACHE >= 65536; CACHE 1 is accepted too.
+
 ## [0.5.0] - 2026-11-20
 
 ### Changed
