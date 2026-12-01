@@ -4,6 +4,7 @@ namespace Multiapi\LaravelAuroraDsql\Database;
 
 use Closure;
 use Illuminate\Database\PostgresConnection;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -26,8 +27,140 @@ class DsqlConnection extends PostgresConnection
     /** The index builds this connection holds back during a `migrate` run. */
     private ?DeferredIndexBuilds $indexBuilds = null;
 
+    /**
+     * Aurora DSQL closes every connection after 60 minutes, and a transaction
+     * lasts at most 5. Reconnecting once a connection is 55 minutes old, only
+     * between transactions, leaves room for the longest transaction.
+     */
+    public const DEFAULT_MAX_CONNECTION_AGE = 3300;
+
     /** @var (callable(int): void)|null Replaces usleep; for tests only. */
     private static $sleeper = null;
+
+    /** @var (callable(): float)|null Replaces microtime(true); for tests only. */
+    private static $clock = null;
+
+    /** When the current PDO was set (seconds, from the clock); null while disconnected. */
+    private ?float $connectedAt = null;
+
+    /**
+     * @param  \PDO|Closure  $pdo
+     */
+    public function __construct($pdo, $database = '', $tablePrefix = '', array $config = [])
+    {
+        parent::__construct($pdo, $database, $tablePrefix, $config);
+
+        $this->connectedAt = $pdo === null ? null : self::now();
+
+        // Fail on a bad setting when the connection is made, not at the first migration or query.
+        $this->identityCache();
+        $this->maxConnectionAge();
+    }
+
+    /**
+     * Swap the clock used for the connection's age (returns seconds). Pass
+     * null to restore microtime(true). Intended for tests.
+     *
+     * @param  (callable(): float)|null  $clock
+     */
+    public static function clockUsing(?callable $clock): void
+    {
+        self::$clock = $clock;
+    }
+
+    private static function now(): float
+    {
+        return self::$clock !== null ? (float) (self::$clock)() : microtime(true);
+    }
+
+    /** A new PDO (reconnect() sets it through here) starts a new connection age. */
+    public function setPdo($pdo)
+    {
+        $this->connectedAt = $pdo === null ? null : self::now();
+
+        return parent::setPdo($pdo);
+    }
+
+    /** Seconds since the current PDO was set, or null while disconnected. */
+    public function connectionAge(): ?float
+    {
+        return $this->connectedAt === null ? null : self::now() - $this->connectedAt;
+    }
+
+    /**
+     * Seconds after which the connection is replaced before its next statement
+     * outside a transaction ('max_connection_age', default 3300). 0 or false
+     * turns it off.
+     */
+    public function maxConnectionAge(): int
+    {
+        $value = $this->getConfig('max_connection_age') ?? self::DEFAULT_MAX_CONNECTION_AGE;
+
+        if ($value === false) {
+            return 0;
+        }
+
+        if (! ((is_int($value) && $value >= 0) || (is_string($value) && ctype_digit($value)))) {
+            throw new InvalidArgumentException(sprintf(
+                "The 'max_connection_age' of a dsql connection is a number of seconds (0 turns it off); got %s.",
+                var_export($value, true)
+            ));
+        }
+
+        return (int) $value;
+    }
+
+    /** The CACHE of identity columns ('identity_cache': 1 or >= 65536, default 65536). */
+    public function identityCache(): int
+    {
+        return DsqlSchemaGrammar::identityCache(
+            $this->getConfig('identity_cache') ?? DsqlSchemaGrammar::MIN_IDENTITY_CACHE,
+            "the 'identity_cache' of connection [{$this->getName()}]"
+        );
+    }
+
+    /**
+     * Aurora DSQL ends a connection at 60 minutes, whatever it is doing. A
+     * worker that keeps its connection between jobs or requests (queue
+     * workers, Laravel Octane, Bref's Octane handler on Lambda) would lose it
+     * mid-request, so once it reaches 'max_connection_age' it is replaced
+     * before the next statement. Never inside a transaction: that one finishes
+     * on the old connection, which DSQL keeps for at most 5 more minutes.
+     */
+    protected function reconnectIfTooOld(): void
+    {
+        if ($this->transactions > 0 || $this->connectedAt === null || ! is_callable($this->reconnector) || $this->pretending()) {
+            return;
+        }
+
+        $max = $this->maxConnectionAge();
+
+        if ($max > 0 && self::now() - $this->connectedAt >= $max) {
+            $this->reconnect();
+        }
+    }
+
+    /**
+     * Laravel's list, plus SQLSTATE class 08 (connection exception), 57P01-57P03 (the server ended the session) and
+     * the libpq texts of a session the server ended, which pdo_pgsql reports as SQLSTATE HY000. DSQL documents no
+     * error for its 60-minute cut. A server-ended session reads "FATAL: terminating connection due to administrator
+     * command" followed by "SSL SYSCALL error: EOF detected" (seen against Floci), which Laravel's
+     * "General error: 7 SSL SYSCALL error: EOF detected" does not match because FATAL comes in between.
+     */
+    protected function causedByLostConnection(Throwable $e)
+    {
+        if (parent::causedByLostConnection($e)) {
+            return true;
+        }
+
+        $state = $e instanceof \PDOException ? (string) ($e->errorInfo[0] ?? $e->getCode()) : '';
+        $message = $e->getMessage();
+
+        return preg_match('/^(08|57P0[123]$)/', $state) === 1
+            || preg_match('/SQLSTATE\[(08\w{3}|57P0[123])\]/', $message) === 1
+            || str_contains($message, 'SSL SYSCALL error: EOF detected')
+            || str_contains($message, 'terminating connection due to');
+    }
 
     /**
      * Swap the backoff sleeper (receives milliseconds). Pass null to restore
@@ -81,6 +214,8 @@ class DsqlConnection extends PostgresConnection
      */
     protected function run($query, $bindings, Closure $callback)
     {
+        $this->reconnectIfTooOld();
+
         if ($this->indexBuilds?->active() && ! $this->pretending()) {
             $this->indexBuilds->beforeQuery($query);
         }
@@ -110,6 +245,10 @@ class DsqlConnection extends PostgresConnection
      */
     public function beginTransaction()
     {
+        if ($this->transactions === 0) {
+            $this->reconnectIfTooOld();
+        }
+
         if ($this->transactions === 0 && $this->indexBuilds?->active() && ! $this->pretending()) {
             $this->indexBuilds->beforeTransaction();
         }
