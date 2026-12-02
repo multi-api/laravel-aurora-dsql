@@ -131,6 +131,27 @@ class DeferredIndexBuildsTest extends TestCase
     }
 
     #[Test]
+    public function grant_revoke_and_comment_on_a_table_or_column_do_not_build_the_tables_indexes(): void
+    {
+        $connection = $this->deferring(DeferredIndexBuilds::AT_MIGRATION_END);
+
+        $this->schema($connection, 'orders', fn (Blueprint $table) => $table->index('x'));
+
+        $statements = [
+            'grant select, insert, update, delete on "orders" to app_role',
+            'revoke delete on orders from app_role',
+            "comment on table \"orders\" is 'Orders'",
+            "COMMENT ON COLUMN orders.x IS 'X'",
+        ];
+        foreach ($statements as $sql) {
+            $connection->statement($sql);
+        }
+
+        $this->assertSame($statements, $connection->ran);
+        $this->assertSame(['create index async "orders_x_index" on "orders" ("x")'], $connection->indexBuilds()->queued());
+    }
+
+    #[Test]
     public function a_handwritten_create_index_is_not_queued_and_is_awaited_as_always(): void
     {
         $connection = $this->deferring(DeferredIndexBuilds::AT_RUN_END);

@@ -35,8 +35,12 @@ class DeferredIndexBuilds
 
     public const AT_MIGRATION_END = 'migration';
 
-    /** Statements that cannot notice a missing index. */
-    private const READ_ONLY = '/^\s*(select|call|set|show|explain|begin|start|commit|rollback)\b/i';
+    /**
+     * Statements that cannot notice a missing index. GRANT / REVOKE and COMMENT ON a table or column only touch the
+     * catalog: an app that grants per table would otherwise build each table's indexes, one table at a time. COMMENT
+     * ON INDEX is not here: the index it names has to exist.
+     */
+    private const READ_ONLY = '/^\s*(select|call|set|show|explain|begin|start|commit|rollback|grant|revoke|comment\s+on\s+(table|column))\b/i';
 
     private const DML = '/^\s*(insert|update|delete|with|merge)\b/i';
 

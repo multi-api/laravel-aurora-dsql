@@ -16,6 +16,12 @@ All notable changes to this package are documented here. The format follows
   join, `updateOrInsert()`, a composite key, a table without a primary key). `DSQL_SCHEMA` sets the schema those
   integration tests create their tables in.
 
+### Changed
+- During a deferred `migrate`, `GRANT`, `REVOKE` and `COMMENT ON TABLE` / `COMMENT ON COLUMN` no longer build the
+  queued indexes of the tables they name: they only touch the catalog and cannot notice a missing index. An app that
+  granted privileges per table built each table's indexes one table at a time, and took about 15 minutes to migrate.
+  `COMMENT ON INDEX` is unchanged.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
