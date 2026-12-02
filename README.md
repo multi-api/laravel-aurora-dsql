@@ -239,6 +239,15 @@ Limits:
 
 Supported: `lockForUpdate`, `upsert` (needs a unique index), JSON/JSONB, CTEs, window functions, views, sequences, `language sql` functions.
 
+### Update and delete with `limit()` or `join()`
+
+PostgreSQL's grammar compiles an `update()` or `delete()` with `limit()` or `join()` (and `updateOrInsert()`, which
+runs `limit(1)->update()`) as `where ctid in (select ctid ...)`, and DSQL cannot read `ctid` (SQLSTATE `0A000`,
+"cannot retrieve a system column in this context"). Since v0.6.1 the driver matches the rows by the table's primary
+key instead, `where ("id") in (select "alias"."id" ... limit 1)`, a composite key included. It reads the key from
+`pg_constraint` the first time each table needs it (one catalog query per table and connection). A table without a
+primary key throws a `LogicException`: select its rows with `whereIn()` / `whereExists()`, without `limit()` or `join()`.
+
 ### Prepared statements
 
 Every `dsql` connection uses emulated prepares (`PDO::ATTR_EMULATE_PREPARES`, since v0.3.1): pdo_pgsql built against
