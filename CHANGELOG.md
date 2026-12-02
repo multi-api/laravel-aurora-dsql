@@ -3,6 +3,25 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-01
+
+### Fixed
+- An `update()` or `delete()` with `limit()` or `join()`, and `updateOrInsert()` (which runs `limit(1)->update()`),
+  failed on DSQL with SQLSTATE `0A000` ("cannot retrieve a system column in this context"): PostgreSQL's grammar
+  matches the rows by `ctid`. The query grammar now matches them by the table's primary key, read once per table and
+  connection from `pg_constraint`: `where ("id") in (select "alias"."id" ... limit 1)`, composite keys included, with
+  the query's joins, aliases, bindings and `orderBy` kept. A table without a primary key throws a `LogicException`
+  that says so, instead of the database error. See "Update and delete with `limit()` or `join()`" in the README.
+- Unit tests of the compiled SQL, and integration tests against a live cluster (update and delete with limit and with
+  join, `updateOrInsert()`, a composite key, a table without a primary key). `DSQL_SCHEMA` sets the schema those
+  integration tests create their tables in.
+
+### Changed
+- During a deferred `migrate`, `GRANT`, `REVOKE` and `COMMENT ON TABLE` / `COMMENT ON COLUMN` no longer build the
+  queued indexes of the tables they name: they only touch the catalog and cannot notice a missing index. An app that
+  granted privileges per table built each table's indexes one table at a time, and took about 15 minutes to migrate.
+  `COMMENT ON INDEX` is unchanged.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
