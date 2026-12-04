@@ -52,6 +52,7 @@ The service provider is auto-discovered. Add a connection to `config/database.ph
     'index_builds' => env('DSQL_INDEX_BUILDS', 'deferred'), // `migrate` builds indexes together; 'per-index' waits after each
     'identity_cache' => env('DSQL_IDENTITY_CACHE', 65536), // 1 = consecutive ids; else >= 65536 (see Identity columns)
     'max_connection_age' => env('DSQL_MAX_CONNECTION_AGE', 3300), // seconds; reconnect before DSQL's 60-minute cut, 0 = off
+    'retry_writes_on_lost_connection' => false, // true = run a write again after a lost connection (see Connection lifetime)
     'prefix' => '',
     'prefix_indexes' => true,
     'search_path' => env('DSQL_SEARCH_PATH', 'public'),
@@ -139,12 +140,30 @@ connection across jobs or requests (queue workers, Laravel Octane, Bref's Octane
   A transaction that is open is never cut: it finishes on the old connection, and since DSQL ends a transaction at 5
   minutes, 55 minutes leaves room for the longest one. The new connection gets a new IAM token and its `search_path`.
   `0` (or `false`) turns it off. A value above 3300 can let a transaction reach the cut.
-- **Lost connections are retried.** If a connection is closed anyway (by the cut or by the network), the next
-  statement outside a transaction fails with a libpq error that Laravel recognises as a lost connection, so it
-  reconnects and runs it again. DSQL documents no error text for the cut; besides Laravel's own list the driver
-  recognises SQLSTATE class `08`, `57P01`-`57P03`, `terminating connection due to …` and `SSL SYSCALL error: EOF
-  detected` after a `FATAL` (what a server-ended session gives). A statement inside a transaction is not retried: the
-  transaction fails, as on any database.
+- **Lost connections: reads are retried, writes are not.** If a connection is closed anyway (by the cut or by the
+  network), the next statement outside a transaction fails with a libpq error that Laravel recognises as a lost
+  connection. DSQL documents no error text for the cut; besides Laravel's own list the driver recognises SQLSTATE
+  class `08`, `57P01`-`57P03`, `terminating connection due to …` and `SSL SYSCALL error: EOF detected` after a `FATAL`
+  (what a server-ended session gives). The driver reconnects in every case, but only runs the statement again when it
+  reads:
+  - A `SELECT` (or anything that is not a write) runs again on the new connection, as Laravel does.
+  - A write (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, or a `WITH` that contains one) is **not** run again: it throws
+    `Multiapi\LaravelAuroraDsql\Database\LostConnectionDuringWriteException`, a `QueryException` whose message says
+    the write may or may not have been applied, with the original error as `getPrevious()` and its SQLSTATE as
+    `getCode()`. The connection is already replaced, so the next statement works.
+  - A statement inside a transaction is not retried: the transaction fails, as on any database.
+
+  **Why writes are not retried.** An autocommit write can be committed by DSQL and the connection lost before the
+  reply arrives. Laravel's retry then runs it a second time: an `INSERT` with a UUID key fails with `23505` on the row
+  it had just written (so a write that succeeded is reported as an error), and an `INSERT` with an identity key, or an
+  `UPDATE … set n = n + 1`, is applied twice without any error. The driver widens what counts as a lost connection, so
+  this would happen more often than on PostgreSQL. Only the application knows whether a write can be repeated, so it
+  decides: catch `LostConnectionDuringWriteException`, check whether the row is there, and write again if not; a job
+  can simply fail and be retried by the queue if its writes are idempotent.
+
+  `'retry_writes_on_lost_connection' => true` restores Laravel's behaviour (writes run again). It is off by default
+  because the safe outcome of an unknown write is an error the application sees, not a duplicate or a false failure;
+  turn it on only if every write of the connection is idempotent (for example, all of them upserts).
 
 To check it against a real cluster (it holds a connection for 61 minutes, with the proactive reconnect off, and
 prints the error DSQL gives):
