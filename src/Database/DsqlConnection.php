@@ -4,6 +4,7 @@ namespace Multiapi\LaravelAuroraDsql\Database;
 
 use Closure;
 use Illuminate\Database\PostgresConnection;
+use Illuminate\Database\QueryException;
 use InvalidArgumentException;
 use Throwable;
 
@@ -160,6 +161,59 @@ class DsqlConnection extends PostgresConnection
             || preg_match('/SQLSTATE\[(08\w{3}|57P0[123])\]/', $message) === 1
             || str_contains($message, 'SSL SYSCALL error: EOF detected')
             || str_contains($message, 'terminating connection due to');
+    }
+
+    /**
+     * Laravel reconnects after a lost connection outside a transaction and runs the statement again. For a write
+     * (INSERT, UPDATE, DELETE, MERGE, or a WITH that contains one) that is unsafe: the server may have committed it
+     * before the connection dropped, and only the reply was lost. Running it again applies it twice, or fails on the
+     * row the first run wrote (23505 on the primary key), so a write that did happen is reported as an error.
+     *
+     * So a write reconnects, for the next statement, but is not run again: LostConnectionDuringWriteException says
+     * its outcome is unknown. Reads are retried as in Laravel. 'retry_writes_on_lost_connection' => true restores
+     * Laravel's retry of writes.
+     */
+    protected function tryAgainIfCausedByLostConnection(QueryException $e, $query, $bindings, Closure $callback)
+    {
+        if (! $this->causedByLostConnection($e->getPrevious())
+            || $this->getConfig('retry_writes_on_lost_connection') === true
+            || ! self::isWriteStatement($query)) {
+            return parent::tryAgainIfCausedByLostConnection($e, $query, $bindings, $callback);
+        }
+
+        try {
+            $this->reconnect();
+        } catch (Throwable) {
+            // No new connection yet: the next statement tries again (Laravel's reconnectIfMissingConnection). The
+            // error to report is still the uncertain write, not the failed reconnect.
+            $this->disconnect();
+        }
+
+        throw LostConnectionDuringWriteException::from($e);
+    }
+
+    /**
+     * Whether a statement writes: INSERT, UPDATE, DELETE or MERGE, after any leading comments, or a WITH whose body
+     * contains one (a data-modifying CTE or the main statement). A WITH is judged by its words, so a column or table
+     * named like one of those keywords, in a WITH, counts as a write; FOR [NO KEY] UPDATE does not.
+     *
+     * @internal
+     */
+    public static function isWriteStatement(string $query): bool
+    {
+        $query = (string) preg_replace('~^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)+~s', '', $query);
+
+        if (preg_match('/^(insert|update|delete|merge)\b/i', $query) === 1) {
+            return true;
+        }
+
+        if (preg_match('/^with\b/i', $query) !== 1) {
+            return false;
+        }
+
+        $query = (string) preg_replace('/\bfor\s+(no\s+key\s+)?update\b/i', '', $query);
+
+        return preg_match('/\b(insert|update|delete|merge)\b/i', $query) === 1;
     }
 
     /**

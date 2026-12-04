@@ -3,6 +3,22 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased] - 0.7.0
+
+### Changed
+- **A write outside a transaction that loses the connection is no longer run again.** Laravel reconnects after a lost
+  connection and runs the statement again; for an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or a `WITH` that contains one,
+  the server may already have committed it, so the second run failed with `23505` on the row the first one wrote (seen
+  against DSQL as duplicate `users_pkey`, `memberships_pkey` and `communes_pkey`) or applied it twice. The driver now
+  reconnects and throws `LostConnectionDuringWriteException` (a `QueryException`; the original error is
+  `getPrevious()`, the SQLSTATE `getCode()`), whose message says the write may or may not have been applied. Reads are
+  still retried, statements inside a transaction behave as before, and the OCC retry (`40001`) and
+  `max_connection_age` are unchanged. See "Connection lifetime" in the README.
+
+### Added
+- `retry_writes_on_lost_connection` connection setting (default `false`): `true` restores Laravel's retry of writes
+  after a lost connection, for a connection whose writes are all idempotent.
+
 ## [0.6.1] - 2026-12-01
 
 ### Fixed
