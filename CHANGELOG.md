@@ -3,7 +3,7 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.7.0
+## [0.7.0] - 2026-12-04
 
 ### Changed
 - **A write outside a transaction that loses the connection is no longer run again.** Laravel reconnects after a lost
