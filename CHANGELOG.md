@@ -3,7 +3,7 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.1] - 2026-12-09
 
 ### Fixed
 - `migrate:fresh` and `db:wipe` failed on DSQL with SQLSTATE `54000` ("transaction row limit exceeded") once the
