@@ -3,6 +3,17 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- `migrate:fresh` and `db:wipe` failed on DSQL with SQLSTATE `54000` ("transaction row limit exceeded") once the
+  schema held a few dozen tables: Laravel drops them all with one `drop table a, b, ... cascade`, a single transaction,
+  and dropping a table deletes a catalog row per column, index and constraint (seen with 57 tables). The schema builder
+  now drops tables, views and types (`dropAllTables()`, `dropAllViews()`, `dropAllTypes()`) one statement each, so
+  each is its own transaction. Only the objects of the configured `search_path` / `schema` are listed, as in Laravel,
+  and `dont_drop` is honored. Views and types are dropped with `if exists` because `cascade` can remove a dependent
+  one first.
+
 ## [0.7.0] - 2026-12-04
 
 ### Changed

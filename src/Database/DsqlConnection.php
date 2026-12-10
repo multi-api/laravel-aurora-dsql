@@ -363,6 +363,15 @@ class DsqlConnection extends PostgresConnection
         return new DsqlSchemaGrammar($this);
     }
 
+    public function getSchemaBuilder()
+    {
+        if (is_null($this->schemaGrammar)) {
+            $this->useDefaultSchemaGrammar();
+        }
+
+        return new DsqlBuilder($this);
+    }
+
     /**
      * CREATE [UNIQUE] INDEX ASYNC returns a job_id and the index is not valid
      * until the job finishes. By default we wait for it (CALL sys.wait_for_job)
